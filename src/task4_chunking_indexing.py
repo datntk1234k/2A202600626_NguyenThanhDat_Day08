@@ -35,17 +35,24 @@ STANDARDIZED_DIR = Path(__file__).parent.parent / "data" / "standardized"
 # CONFIGURATION — Giải thích lựa chọn của bạn trong comment
 # =============================================================================
 
-# TODO: Chọn chunking strategy và giải thích vì sao
-CHUNK_SIZE = 500        # Vì sao chọn 500? ...
-CHUNK_OVERLAP = 50      # Vì sao chọn 50? ...
+# --- Chunking ---
+# Chọn RecursiveCharacterTextSplitter: an toàn, không phụ thuộc cấu trúc heading,
+# hoạt động tốt cho cả văn bản luật (đoạn dài) lẫn bài báo.
+CHUNK_SIZE = 500        # 500 ký tự ~ đủ 1 ý trọn vẹn, không quá to để embedding bị loãng nghĩa
+CHUNK_OVERLAP = 50      # overlap 10% để câu bị cắt giữa chừng vẫn còn ngữ cảnh ở chunk kế
 CHUNKING_METHOD = "recursive"  # "recursive" | "markdown_header" | "semantic"
 
-# TODO: Chọn embedding model và giải thích
-EMBEDDING_MODEL = "BAAI/bge-m3"  # Vì sao? Multilingual, tốt cho tiếng Việt
-EMBEDDING_DIM = 1024
+# --- Embedding ---
+# Dùng Gemini API (gemini-embedding-001) thay vì tải model local ~2GB.
+# Multilingual, tốt cho tiếng Việt, không cần GPU. Key đọc từ .env (GEMINI_API_KEY).
+EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_DIM = 3072
+EMBED_BATCH_SIZE = 16   # free tier giới hạn rate → embed theo lô nhỏ, nghỉ giữa các lô
 
-# TODO: Chọn vector store
-VECTOR_STORE = "weaviate"  # "weaviate" | "chromadb" | "faiss"
+# --- Vector store: ChromaDB (local, persistent, không cần Docker) ---
+VECTOR_STORE = "chromadb"  # "weaviate" | "chromadb" | "faiss"
+CHROMA_DIR = str(Path(__file__).parent.parent / "data" / "chroma_db")
+COLLECTION_NAME = "drug_law_docs"
 
 
 # =============================================================================
@@ -59,17 +66,15 @@ def load_documents() -> list[dict]:
     Returns:
         List of {'content': str, 'metadata': {'source': str, 'type': str}}
     """
-    # TODO: Iterate qua STANDARDIZED_DIR, đọc .md files
-    # documents = []
-    # for md_file in STANDARDIZED_DIR.rglob("*.md"):
-    #     content = md_file.read_text(encoding="utf-8")
-    #     doc_type = "legal" if "legal" in str(md_file) else "news"
-    #     documents.append({
-    #         "content": content,
-    #         "metadata": {"source": md_file.name, "type": doc_type}
-    #     })
-    # return documents
-    raise NotImplementedError("Implement load_documents")
+    documents = []
+    for md_file in STANDARDIZED_DIR.rglob("*.md"):
+        content = md_file.read_text(encoding="utf-8")
+        doc_type = "legal" if "legal" in str(md_file) else "news"
+        documents.append({
+            "content": content,
+            "metadata": {"source": md_file.name, "type": doc_type}
+        })
+    return documents
 
 
 def chunk_documents(documents: list[dict]) -> list[dict]:
@@ -79,26 +84,22 @@ def chunk_documents(documents: list[dict]) -> list[dict]:
     Returns:
         List of {'content': str, 'metadata': dict} — mỗi item là 1 chunk
     """
-    # TODO: Implement chunking
-    #
-    # Ví dụ với RecursiveCharacterTextSplitter:
-    # from langchain_text_splitters import RecursiveCharacterTextSplitter
-    #
-    # splitter = RecursiveCharacterTextSplitter(
-    #     chunk_size=CHUNK_SIZE,
-    #     chunk_overlap=CHUNK_OVERLAP,
-    #     separators=["\n\n", "\n", ". ", " ", ""]
-    # )
-    # chunks = []
-    # for doc in documents:
-    #     splits = splitter.split_text(doc["content"])
-    #     for i, chunk_text in enumerate(splits):
-    #         chunks.append({
-    #             "content": chunk_text,
-    #             "metadata": {**doc["metadata"], "chunk_index": i}
-    #         })
-    # return chunks
-    raise NotImplementedError("Implement chunk_documents")
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
+        separators=["\n\n", "\n", ". ", " ", ""]
+    )
+    chunks = []
+    for doc in documents:
+        splits = splitter.split_text(doc["content"])
+        for i, chunk_text in enumerate(splits):
+            chunks.append({
+                "content": chunk_text,
+                "metadata": {**doc["metadata"], "chunk_index": i}
+            })
+    return chunks
 
 
 def embed_chunks(chunks: list[dict]) -> list[dict]:
@@ -108,51 +109,63 @@ def embed_chunks(chunks: list[dict]) -> list[dict]:
     Returns:
         Mỗi chunk dict được thêm key 'embedding': list[float]
     """
-    # TODO: Implement embedding
-    #
-    # Ví dụ với sentence-transformers:
-    # from sentence_transformers import SentenceTransformer
-    #
-    # model = SentenceTransformer(EMBEDDING_MODEL)
-    # texts = [c["content"] for c in chunks]
-    # embeddings = model.encode(texts, show_progress_bar=True)
-    # for chunk, emb in zip(chunks, embeddings):
-    #     chunk["embedding"] = emb.tolist()
-    # return chunks
-    raise NotImplementedError("Implement embed_chunks")
+    import os
+    import time
+    from google import genai
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+
+    texts = [c["content"] for c in chunks]
+    embeddings: list = []
+    total = len(texts)
+    for start in range(0, total, EMBED_BATCH_SIZE):
+        batch = texts[start:start + EMBED_BATCH_SIZE]
+        # Retry với backoff nếu dính rate-limit (429)
+        for attempt in range(5):
+            try:
+                resp = client.models.embed_content(
+                    model=EMBEDDING_MODEL, contents=batch
+                )
+                embeddings.extend(e.values for e in resp.embeddings)
+                break
+            except Exception as exc:
+                if "429" in str(exc) and attempt < 4:
+                    wait = 10 * (attempt + 1)
+                    print(f"  ⏳ Rate-limit, chờ {wait}s rồi thử lại...")
+                    time.sleep(wait)
+                else:
+                    raise
+        print(f"  Embedded {min(start + EMBED_BATCH_SIZE, total)}/{total}")
+        time.sleep(1)  # nghỉ giữa các lô để tránh rate-limit
+
+    for chunk, emb in zip(chunks, embeddings):
+        chunk["embedding"] = emb
+    return chunks
 
 
 def index_to_vectorstore(chunks: list[dict]):
     """
     Lưu chunks vào vector store đã chọn.
     """
-    # TODO: Implement indexing
-    #
-    # Ví dụ với Weaviate:
-    # import weaviate
-    # from weaviate.classes.config import Configure, Property, DataType
-    #
-    # client = weaviate.connect_to_local()  # hoặc connect_to_weaviate_cloud()
-    #
-    # # Tạo collection
-    # collection = client.collections.create(
-    #     name="DrugLawDocs",
-    #     vectorizer_config=Configure.Vectorizer.none(),
-    #     properties=[
-    #         Property(name="content", data_type=DataType.TEXT),
-    #         Property(name="source", data_type=DataType.TEXT),
-    #         Property(name="doc_type", data_type=DataType.TEXT),
-    #     ]
-    # )
-    #
-    # # Insert chunks
-    # with collection.batch.dynamic() as batch:
-    #     for chunk in chunks:
-    #         batch.add_object(
-    #             properties={"content": chunk["content"], ...},
-    #             vector=chunk["embedding"]
-    #         )
-    raise NotImplementedError("Implement index_to_vectorstore")
+    import chromadb
+
+    client = chromadb.PersistentClient(path=CHROMA_DIR)
+    # Xoá collection cũ nếu chạy lại để tránh trùng lặp
+    try:
+        client.delete_collection(COLLECTION_NAME)
+    except Exception:
+        pass
+    collection = client.create_collection(COLLECTION_NAME)
+
+    collection.add(
+        ids=[f"chunk_{i}" for i in range(len(chunks))],
+        documents=[c["content"] for c in chunks],
+        embeddings=[c["embedding"] for c in chunks],
+        metadatas=[c["metadata"] for c in chunks],
+    )
+    print(f"  ✓ Indexed {len(chunks)} chunks vào ChromaDB tại {CHROMA_DIR}")
 
 
 def run_pipeline():

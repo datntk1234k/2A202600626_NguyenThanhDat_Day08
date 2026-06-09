@@ -1,0 +1,10 @@
+# Secrets
+.env
+
+# Vector store
+data/chroma_db/
+
+# Python
+__pycache__/
+*.pyc
+.venv/

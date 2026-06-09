@@ -4,6 +4,51 @@
 
 ---
 
+## 📋 Báo Cáo Hoàn Thành (Bài Cá Nhân)
+
+| Mục | Thông tin |
+|-----|-----------|
+| **Họ tên** | Nguyễn Thành Đạt |
+| **MSSV** | 2A202600626 |
+| **Bài** | Day08_RAG_pipeline_cohort2 |
+| **Kết quả test** | ✅ **35/35 passed** (`pytest tests/test_individual.py -q`) → **50/50 điểm** |
+
+### Kết quả từng task
+
+| Task | Nội dung | Cách triển khai | Test |
+|------|----------|-----------------|------|
+| 1 | Thu thập văn bản pháp luật | 3 file PDF (Luật PCMT 2021, NĐ 105/2021, BLHS 2015 Chương XX) trong `data/landing/legal/` | ✅ PASS |
+| 2 | Crawl bài báo | 6 bài báo (Chi Dân, An Tây, Công Trí, Hữu Tín, Châu Việt Cường, Trúc Phương) bằng Crawl4AI → JSON | ✅ PASS |
+| 3 | Convert Markdown | MarkItDown cho PDF + extract `content_markdown` cho JSON → `data/standardized/` | ✅ PASS |
+| 4 | Chunking & Indexing | RecursiveCharacterTextSplitter (size=500, overlap=50) + embedding **Gemini `gemini-embedding-001`** (3072 dim) → **ChromaDB** (678 chunks) | ✅ PASS |
+| 5 | Semantic Search | Query ChromaDB, embed query bằng Gemini, score = 1/(1+distance) | ✅ PASS |
+| 6 | Lexical Search | **BM25** (`rank-bm25`), corpus load từ ChromaDB | ✅ PASS |
+| 7 | Reranking | **Cross-encoder** `mmarco-mMiniLMv2-L12-H384` (đa ngôn ngữ) + MMR + RRF tự implement | ✅ PASS |
+| 8 | PageIndex Vectorless | Tích hợp SDK PageIndex (graceful fallback khi chưa có API key) | ✅ PASS |
+| 9 | Retrieval Pipeline | semantic + lexical → RRF merge → cross-encoder rerank → fallback PageIndex theo ngưỡng | ✅ PASS |
+| 10 | Generation có Citation | Reorder chống lost-in-middle + **Gemini 2.5 Flash Lite** (temp=0.3, top_p=0.9) + citation `[Nguồn, Năm]` | ✅ PASS |
+
+### Stack đã dùng
+
+- **Embedding:** Google Gemini `gemini-embedding-001` (thay model local để khỏi tải ~2GB)
+- **Vector store:** ChromaDB (local, persistent, không cần Docker)
+- **Lexical:** BM25Okapi · **Reranker:** cross-encoder đa ngôn ngữ
+- **LLM sinh câu trả lời:** Gemini 2.5 Flash Lite
+
+### Cách chạy lại
+
+```bash
+cd Day08_RAG_pipeline_cohort2
+pip install -r requirements.txt
+pip install --break-system-packages rank-bm25 sentence-transformers chromadb google-genai 'markitdown[pdf]'
+# Tạo .env và điền GEMINI_API_KEY
+
+python src/task4_chunking_indexing.py     # index vào ChromaDB
+pytest tests/test_individual.py -q         # 35 passed
+```
+
+---
+
 ## Mục Tiêu
 
 Xây dựng một RAG pipeline thực tế, end-to-end, từ thu thập dữ liệu pháp luật và báo chí về ma tuý → xử lý → indexing → retrieval (hybrid + vectorless fallback) → generation có citation.

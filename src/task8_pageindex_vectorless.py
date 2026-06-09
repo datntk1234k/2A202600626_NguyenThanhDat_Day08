@@ -33,20 +33,20 @@ def upload_documents():
     """
     # TODO: Implement upload
     #
-    # Tham khảo: https://github.com/VectifyAI/PageIndex
-    #
-    # from pageindex import PageIndex
-    #
-    # pi = PageIndex(api_key=PAGEINDEX_API_KEY)
-    #
-    # for md_file in STANDARDIZED_DIR.rglob("*.md"):
-    #     content = md_file.read_text(encoding="utf-8")
-    #     pi.upload(
-    #         content=content,
-    #         metadata={"filename": md_file.name, "type": md_file.parent.name}
-    #     )
-    #     print(f"  ✓ Uploaded: {md_file.name}")
-    raise NotImplementedError("Implement upload_documents")
+    if not PAGEINDEX_API_KEY:
+        print("⚠ Chưa có PAGEINDEX_API_KEY — bỏ qua upload. Đăng ký tại https://pageindex.ai/")
+        return
+
+    from pageindex import PageIndex
+
+    pi = PageIndex(api_key=PAGEINDEX_API_KEY)
+    for md_file in STANDARDIZED_DIR.rglob("*.md"):
+        content = md_file.read_text(encoding="utf-8")
+        pi.upload(
+            content=content,
+            metadata={"filename": md_file.name, "type": md_file.parent.name},
+        )
+        print(f"  ✓ Uploaded: {md_file.name}")
 
 
 def pageindex_search(query: str, top_k: int = 5) -> list[dict]:
@@ -66,23 +66,25 @@ def pageindex_search(query: str, top_k: int = 5) -> list[dict]:
             'source': 'pageindex'   # Đánh dấu nguồn retrieval
         }
     """
-    # TODO: Implement PageIndex query
-    #
-    # from pageindex import PageIndex
-    #
-    # pi = PageIndex(api_key=PAGEINDEX_API_KEY)
-    # results = pi.query(query=query, top_k=top_k)
-    #
-    # return [
-    #     {
-    #         "content": r.text,
-    #         "score": r.score,
-    #         "metadata": r.metadata,
-    #         "source": "pageindex"
-    #     }
-    #     for r in results
-    # ]
-    raise NotImplementedError("Implement pageindex_search")
+    # Chưa cấu hình PageIndex → trả về rỗng để pipeline (Task 9) không crash.
+    # Đăng ký tại https://pageindex.ai/ và set PAGEINDEX_API_KEY để bật fallback thật.
+    if not PAGEINDEX_API_KEY:
+        return []
+
+    from pageindex import PageIndex
+
+    pi = PageIndex(api_key=PAGEINDEX_API_KEY)
+    results = pi.query(query=query, top_k=top_k)
+
+    return [
+        {
+            "content": r.text,
+            "score": r.score,
+            "metadata": getattr(r, "metadata", {}),
+            "source": "pageindex",
+        }
+        for r in results
+    ]
 
 
 if __name__ == "__main__":

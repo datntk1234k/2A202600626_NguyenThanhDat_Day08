@@ -17,8 +17,29 @@ BM25 hoạt động thế nào:
 
 from pathlib import Path
 
-# TODO: Load corpus từ data/standardized/ hoặc từ vector store
+# Load corpus từ chính ChromaDB đã index ở Task 4 (đồng nhất chunks với semantic search)
+CHROMA_DIR = str(Path(__file__).parent.parent / "data" / "chroma_db")
+COLLECTION_NAME = "drug_law_docs"
+
 CORPUS: list[dict] = []  # List of {'content': str, 'metadata': dict}
+
+# Cache index để không build lại mỗi lần search
+_bm25 = None
+
+
+def _load_corpus() -> list[dict]:
+    """Đọc toàn bộ chunks (content + metadata) từ ChromaDB."""
+    global CORPUS
+    if not CORPUS:
+        import chromadb
+        client = chromadb.PersistentClient(path=CHROMA_DIR)
+        collection = client.get_collection(COLLECTION_NAME)
+        data = collection.get(include=["documents", "metadatas"])
+        CORPUS = [
+            {"content": doc, "metadata": meta or {}}
+            for doc, meta in zip(data["documents"], data["metadatas"])
+        ]
+    return CORPUS
 
 
 def build_bm25_index(corpus: list[dict]):
@@ -28,15 +49,20 @@ def build_bm25_index(corpus: list[dict]):
     Args:
         corpus: List of {'content': str, 'metadata': dict}
     """
-    # TODO: Implement BM25 index
-    #
-    # from rank_bm25 import BM25Okapi
-    #
-    # # Tokenize - cho tiếng Việt nên dùng underthesea hoặc đơn giản split()
-    # tokenized_corpus = [doc["content"].lower().split() for doc in corpus]
-    # bm25 = BM25Okapi(tokenized_corpus)
-    # return bm25
-    raise NotImplementedError("Implement build_bm25_index")
+    from rank_bm25 import BM25Okapi
+
+    # Tokenize đơn giản bằng split() (README cho phép); lowercase để match không phân biệt hoa thường
+    tokenized_corpus = [doc["content"].lower().split() for doc in corpus]
+    return BM25Okapi(tokenized_corpus)
+
+
+def _get_bm25():
+    """Build BM25 index 1 lần rồi cache lại."""
+    global _bm25
+    if _bm25 is None:
+        corpus = _load_corpus()
+        _bm25 = build_bm25_index(corpus)
+    return _bm25
 
 
 def lexical_search(query: str, top_k: int = 10) -> list[dict]:
@@ -55,25 +81,26 @@ def lexical_search(query: str, top_k: int = 10) -> list[dict]:
         }
         Sorted by score descending.
     """
-    # TODO: Implement lexical search
-    #
-    # tokenized_query = query.lower().split()
-    # scores = bm25.get_scores(tokenized_query)
-    #
-    # # Get top_k indices
-    # import numpy as np
-    # top_indices = np.argsort(scores)[::-1][:top_k]
-    #
-    # results = []
-    # for idx in top_indices:
-    #     if scores[idx] > 0:
-    #         results.append({
-    #             "content": CORPUS[idx]["content"],
-    #             "score": float(scores[idx]),
-    #             "metadata": CORPUS[idx]["metadata"]
-    #         })
-    # return results
-    raise NotImplementedError("Implement lexical_search")
+    import numpy as np
+
+    bm25 = _get_bm25()
+    corpus = _load_corpus()
+
+    tokenized_query = query.lower().split()
+    scores = bm25.get_scores(tokenized_query)
+
+    # Lấy top_k index có điểm cao nhất
+    top_indices = np.argsort(scores)[::-1][:top_k]
+
+    results = []
+    for idx in top_indices:
+        if scores[idx] > 0:  # chỉ giữ chunk thực sự có keyword match
+            results.append({
+                "content": corpus[idx]["content"],
+                "score": float(scores[idx]),
+                "metadata": corpus[idx]["metadata"],
+            })
+    return results
 
 
 if __name__ == "__main__":
